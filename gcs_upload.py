@@ -47,25 +47,22 @@ def list_bucket_files(client, bucket_name):
     return files
 
 
-def upload_file(client, bucket_name, local_path):
-    """Upload a single file to GCS. Returns the public URL."""
-    bucket = client.bucket(bucket_name)
+def upload_file(bucket, existing, local_path):
+    """Upload a file to GCS unless the bucket already has one of the same size.
+
+    `existing` is a dict of {object name: size} built from a single
+    list call, so no per-file requests are made for unchanged files.
+    Returns (public_url, uploaded_bool).
+    """
     filename = os.path.basename(local_path)
-    blob = bucket.blob(filename)
-    
-    # Check if file exists and compare sizes
-    if blob.exists():
-        blob.reload()
-        local_size = os.path.getsize(local_path)
-        if blob.size == local_size:
-            print(f"  Skipped (unchanged): {filename}")
-            return f'https://storage.googleapis.com/{bucket_name}/{filename}'
-    
-    # Upload the file
-    blob.upload_from_filename(local_path)
+    url = f'https://storage.googleapis.com/{bucket.name}/{filename}'
+
+    if existing.get(filename) == os.path.getsize(local_path):
+        return url, False  # unchanged, no API call made
+
+    bucket.blob(filename).upload_from_filename(local_path)
     print(f"  Uploaded: {filename}")
-    
-    return f'https://storage.googleapis.com/{bucket_name}/{filename}'
+    return url, True
 
 
 def main():
@@ -105,13 +102,21 @@ def main():
     print(f"\nFound {len(parquet_files)} parquet file(s)")
     print("\nUploading...")
     
+    bucket = client.bucket(BUCKET_NAME)
+    # One list call returns every object's size; no per-file lookups
+    existing = {b.name: b.size for b in client.list_blobs(BUCKET_NAME)}
+
     uploaded = []
+    skipped = 0
     for local_path in parquet_files:
-        url = upload_file(client, BUCKET_NAME, local_path)
+        url, did_upload = upload_file(bucket, existing, local_path)
+        if not did_upload:
+            skipped += 1
         uploaded.append({
             'name': os.path.basename(local_path),
             'url': url
         })
+    print(f"  Skipped {skipped} unchanged file(s)")
     
     # Summary
     print("\n" + "=" * 60)
